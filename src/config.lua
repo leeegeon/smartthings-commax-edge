@@ -1,6 +1,6 @@
 -- Configuration and constants for Commax RS485 Light Driver
 local config = {
-  DEFAULT_IP = "192.168.0.132",
+  DEFAULT_IP = "192.168.50.51",
   DEFAULT_PORT = 8899,
 
   -- Target lighting channels

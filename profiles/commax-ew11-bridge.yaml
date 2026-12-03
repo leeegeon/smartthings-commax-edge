@@ -18,7 +18,7 @@ preferences:
       stringType: text
       minLength: 7
       maxLength: 15
-      default: "192.168.0.132"
+      default: "192.168.50.51"
   - name: ew11Port
     title: "EW11 TCP Port"
     description: "TCP port of the Elfin-EW11 adapter (default 8899)"

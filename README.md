@@ -127,7 +127,7 @@ smartthings edge:drivers:install <DRIVER_ID> --hub <HUB_ID> --channel <CHANNEL_I
 2. Tap **+ (Add Device)** $\rightarrow$ **Scan nearby devices**.
 3. The **Commax EW11 Bridge** device will be discovered and created.
 4. Child devices (**Light 1** through **Light 6**) will be created automatically under the bridge.
-5. In the Bridge device settings, verify or update the **EW11 IP Address** (Default: `192.168.0.132`) and **EW11 TCP Port** (Default: `8899`).
+5. In the Bridge device settings, verify or update the **EW11 IP Address** (Default: `192.168.50.51`) and **EW11 TCP Port** (Default: `8899`).
 6. Rename each light and assign it to its respective room.
 
 ### Step 4: Live Logging
