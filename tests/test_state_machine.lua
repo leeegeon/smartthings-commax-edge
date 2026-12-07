@@ -322,6 +322,30 @@ local function run_tests()
     assert_eq(t_stats["79"].candidates, 1, "Trigger candidate count still tracked on fast exit")
   end
 
+  -- Test 9: Disconnect abort (fail_all_pending) & Stale queued command expiration
+  do
+    local ctrl_exp = Controller.new()
+    local exp_failed = {}
+    local function on_exp_fail(ch, st) table.insert(exp_failed, { ch = ch, st = st }) end
+
+    -- Stale command queued 35s ago (> MAX_COMMAND_AGE_SEC = 30s)
+    local t = 1000.0
+    ctrl_exp:queue_command(1, 1, t - 35)
+    local exp_tx = {}
+    ctrl_exp:handle_frame(fixtures.IDLE_79_FRAME, true, function(b) table.insert(exp_tx, b) end, mock_event, on_exp_fail, function() return t end, nil, {
+      chunk_time = t, is_latest = true, has_next_header_pending = false,
+    })
+    assert_eq(#exp_tx, 0, "Expired queued command (>30s) is NOT transmitted")
+    assert_eq(#exp_failed, 1, "Expired queued command triggers UI rollback")
+    assert_eq(ctrl_exp:get_pending(1), nil, "Expired command cleared from pending queue")
+
+    -- fail_all_pending aborts active queued commands cleanly
+    ctrl_exp:queue_command(2, 1, t)
+    ctrl_exp:fail_all_pending(on_exp_fail)
+    assert_eq(#exp_failed, 2, "fail_all_pending triggers rollback for active pending command")
+    assert_eq(ctrl_exp:get_pending(2), nil, "fail_all_pending clears pending queue")
+  end
+
   print(string.format("State Machine Tests Passed: %d / %d\n", passed, total))
   return passed, total
 end

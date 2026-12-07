@@ -229,8 +229,13 @@ local function device_init(driver, device)
         if device.online then device:online() end
       end,
       on_disconnect = function()
-        log.warn("EW11 disconnected! Flushing parser stream buffer.")
+        log.warn("EW11 disconnected! Flushing parser stream buffer and reverting pending commands.")
         parser:reset()
+        controller:fail_all_pending(on_command_failed, function(lvl, msg)
+          if lvl == "warn" then log.warn(msg)
+          elseif lvl == "error" then log.error(msg)
+          else log.info(msg) end
+        end)
         if device.offline then device:offline() end
       end,
       log = function(lvl, msg)
@@ -291,58 +296,61 @@ local function device_removed(driver, device)
   end
 end
 
---- Capability Handler: Switch On
-local function handle_switch_on(driver, device, command_msg)
+--- Resolve bridge controller and TCP client from driver or parent bridge device
+local function get_bridge_services(driver, device)
+  local controller = driver.controller
+  local tcp_client = driver.tcp_client
+  if not controller or not tcp_client then
+    local parent = find_parent_device(driver, device)
+    if parent then
+      controller = controller or parent:get_field("controller")
+      tcp_client = tcp_client or parent:get_field("tcp_client")
+    end
+  end
+  return controller, tcp_client
+end
+
+--- Shared capability handler for switch.on (1) and switch.off (0)
+local function handle_switch_command(driver, device, target_state)
   local channel = get_channel_from_device(device)
-  log.info(string.format("Received ST switch.on command for Light channel %s", tostring(channel)))
+  local state_label = (target_state == 1) and "on" or "off"
+  log.info(string.format("Received ST switch.%s command for Light channel %s", state_label, tostring(channel)))
   if not channel then
     log.error("Could not determine light channel for device: " .. device.label)
     return
   end
 
-  local controller = driver.controller
+  local controller, tcp_client = get_bridge_services(driver, device)
   if not controller then
-    local parent = find_parent_device(driver, device)
-    if parent then
-      controller = parent:get_field("controller")
-    end
+    log.error("Bridge controller not accessible for device: " .. device.label)
+    return
   end
 
-  if controller then
-    local now = cosock.socket.gettime()
-    controller:queue_command(channel, 1, now)
-    -- P1: Optimistic UI update immediately on command reception for snappy app responsiveness
-    device:emit_event(capabilities.switch.switch.on())
-  else
-    log.error("Bridge controller not accessible for device: " .. device.label)
+  if not tcp_client or not tcp_client.is_connected then
+    local known_state = controller:get_known_state(channel)
+    log.warn(string.format(
+      "EW11 is disconnected; rejecting switch.%s for Light %d and keeping known state (%s).",
+      state_label, channel, known_state == 1 and "ON" or "OFF"))
+    local evt = (known_state == 1) and capabilities.switch.switch.on() or capabilities.switch.switch.off()
+    device:emit_event(evt)
+    return
   end
+
+  local now = cosock.socket.gettime()
+  controller:queue_command(channel, target_state, now)
+  -- P1: Optimistic UI update immediately on command reception for snappy app responsiveness
+  local evt = (target_state == 1) and capabilities.switch.switch.on() or capabilities.switch.switch.off()
+  device:emit_event(evt)
+end
+
+--- Capability Handler: Switch On
+local function handle_switch_on(driver, device, command_msg)
+  handle_switch_command(driver, device, 1)
 end
 
 --- Capability Handler: Switch Off
 local function handle_switch_off(driver, device, command_msg)
-  local channel = get_channel_from_device(device)
-  log.info(string.format("Received ST switch.off command for Light channel %s", tostring(channel)))
-  if not channel then
-    log.error("Could not determine light channel for device: " .. device.label)
-    return
-  end
-
-  local controller = driver.controller
-  if not controller then
-    local parent = find_parent_device(driver, device)
-    if parent then
-      controller = parent:get_field("controller")
-    end
-  end
-
-  if controller then
-    local now = cosock.socket.gettime()
-    controller:queue_command(channel, 0, now)
-    -- P1: Optimistic UI update immediately on command reception for snappy app responsiveness
-    device:emit_event(capabilities.switch.switch.off())
-  else
-    log.error("Bridge controller not accessible for device: " .. device.label)
-  end
+  handle_switch_command(driver, device, 0)
 end
 
 --- Capability Handler: Refresh

@@ -53,6 +53,7 @@ local config = {
   -- occurs early in the burst; otherwise, remaining retries wait safely for the next cycle's '79' burst.
   RETRY_INTERVAL_SEC = 0.15,
   MAX_TRIGGER_AGE_SEC = 0.04,      -- 40ms: driver processing latency guard (does not measure EW11/network delay)
+  MAX_COMMAND_AGE_SEC = 30,        -- 30s: expire stale queued commands so old clicks never fire after prolonged outage
   SLOW_LOG_THRESHOLD_SEC = 0.3,    -- 300ms threshold for logging slow frame dispatch
   DEBUG_FRAME_LOG = false,         -- If false, suppress string formatting and debug logs on normal frames
   RECONNECT_INTERVAL_SEC = 5,
@@ -65,6 +66,7 @@ local config = {
 
   -- Transport settings
   SOCKET_RECEIVE_TIMEOUT = 0.2,    -- 200ms: responsive timeout for receive(1) to check loop termination
+  READ_INACTIVITY_TIMEOUT_SEC = 15, -- 15s: Commax bus sends ~100B/s continuously; 15s silence indicates half-open TCP socket
   MAX_CONSECUTIVE_ERRORS = 10,     -- Reconnect if on_data throws > 10 consecutive exceptions
 
   -- Optional extra slot triggers (pattern-based)

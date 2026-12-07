@@ -15,6 +15,7 @@ OVERFLOW_KEEP_BYTES = 512
 MAX_RETRIES = 5
 RETRY_INTERVAL_SEC = 0.15
 MAX_TRIGGER_AGE_SEC = 0.04
+MAX_COMMAND_AGE_SEC = 30
 EXPECTED_79_INTERVAL_SEC = 0.100
 JITTER_TOLERANCE_SEC = 0.040
 
@@ -177,6 +178,14 @@ class StateController:
             "trigger_name": None,
         }
 
+    def fail_all_pending(self, on_command_failed=None):
+        for ch in range(MIN_LIGHT_CHANNEL, MAX_LIGHT_CHANNEL + 1):
+            if ch in self.pending_commands:
+                del self.pending_commands[ch]
+                self.commands_failed += 1
+                if on_command_failed:
+                    on_command_failed(ch, self.known_states.get(ch, 0))
+
     def match_slot_trigger(self, frame: bytes):
         header = frame[0]
         if header == HEADERS["IDLE_QUERY"]:
@@ -265,6 +274,12 @@ class StateController:
             for ch in range(MIN_LIGHT_CHANNEL, MAX_LIGHT_CHANNEL + 1):
                 if ch in self.pending_commands:
                     pending = self.pending_commands[ch]
+                    if pending["queued_time"] is not None and (current_time - pending["queued_time"]) > MAX_COMMAND_AGE_SEC:
+                        del self.pending_commands[ch]
+                        self.commands_failed += 1
+                        if on_command_failed:
+                            on_command_failed(ch, self.known_states.get(ch, 0))
+                        continue
                     if pending["sent_time"] is not None and (current_time - pending["sent_time"]) < RETRY_INTERVAL_SEC:
                         continue
 
@@ -561,6 +576,24 @@ def main():
     assert ctrl_fast.trigger_stats["79"]["candidates"] == 1
     assert ctrl_fast.trigger_stats["79"]["sent"] == 0
     print("✔ Fast exit on empty queue verified")
+
+    # 14. Stale command expiry (>30s) & fail_all_pending rollback
+    ctrl_exp = StateController()
+    exp_reverts = []
+    tx_exp = []
+    t = 600.0
+    ctrl_exp.queue_command(1, 1, queued_time=t - 35.0)
+    ctrl_exp.handle_frame(idle_79, True, tx_exp.append, lambda *args: None,
+                          on_command_failed=lambda ch, st: exp_reverts.append((ch, st)), current_time=t)
+    assert len(tx_exp) == 0, "Expired command must not transmit"
+    assert exp_reverts == [(1, 0)]
+    assert 1 not in ctrl_exp.pending_commands
+
+    ctrl_exp.queue_command(2, 1, queued_time=t)
+    ctrl_exp.fail_all_pending(on_command_failed=lambda ch, st: exp_reverts.append((ch, st)))
+    assert exp_reverts == [(1, 0), (2, 0)]
+    assert 2 not in ctrl_exp.pending_commands
+    print("✔ Stale command expiry (>30s) & disconnect rollback verified")
 
     print("==================================================")
     print("  ALL OFFLINE PROTOCOL VERIFICATIONS PASSED!      ")

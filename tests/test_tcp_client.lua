@@ -169,6 +169,43 @@ local function run_tests()
     assert_eq(mock_sock.timeout, config.SOCKET_RECEIVE_TIMEOUT or 0.2, "Timeout restored after send")
   end
 
+  -- Test 4: Read-Inactivity Watchdog detects half-open silent sockets
+  do
+    local sim_t = 2000.0
+    local warn_logs = {}
+    local mock_sock = create_mock_socket("", { closed_on_empty = false })
+
+    local client = TcpClient.new({
+      inactivity_timeout = 15,
+      log = function(lvl, msg)
+        if lvl == "warn" then
+          table.insert(warn_logs, msg)
+        end
+      end
+    })
+    client.sock = mock_sock
+    client.is_connected = true
+    client.is_running = true
+
+    -- Advance simulated clock by 0.2s per receive() call
+    local orig_receive = mock_sock.receive
+    mock_sock.receive = function(s, pattern)
+      sim_t = sim_t + 0.2
+      return orig_receive(s, pattern)
+    end
+
+    local mock_cosock = {
+      socket = {
+        gettime = function() return sim_t end,
+        select = function() return {}, {}, nil end,
+      }
+    }
+
+    client:_receive_loop(mock_cosock)
+    assert_eq(client.is_connected, false, "Watchdog disconnected after 15s inactivity")
+    assert_eq(#warn_logs >= 1, true, "Watchdog logged half-open socket warning")
+  end
+
   print(string.format("TcpClient Unit Tests Passed: %d / %d\n", passed, total))
   return passed, total
 end

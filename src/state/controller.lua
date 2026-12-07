@@ -153,6 +153,26 @@ function Controller:clear_pending(channel)
   self.pending_commands[channel] = nil
 end
 
+--- Abort all pending commands (e.g. on TCP disconnect) and invoke failure callback to revert UI
+-- @param on_command_failed function? Optional callback(channel, fallback_state)
+-- @param log_fn function? Optional logger
+function Controller:fail_all_pending(on_command_failed, log_fn)
+  log_fn = log_fn or function() end
+  for ch = config.MIN_LIGHT_CHANNEL, config.MAX_LIGHT_CHANNEL do
+    local pending = self.pending_commands[ch]
+    if pending then
+      self.pending_commands[ch] = nil
+      self.commands_failed = self.commands_failed + 1
+      local fallback_state = self.known_states[ch] or 0
+      log_fn("warn", string.format("Aborting pending command for Light %d due to disconnect; reverting UI to %s.",
+        ch, fallback_state == 1 and "ON" or "OFF"))
+      if on_command_failed then
+        on_command_failed(ch, fallback_state)
+      end
+    end
+  end
+end
+
 --- Get pending command for a channel
 -- @param channel integer
 -- @return table|nil
@@ -380,13 +400,23 @@ function Controller:handle_frame(frame, is_synced, tx_fn, on_state_change, on_co
     end
 
     local retry_interval = config.RETRY_INTERVAL_SEC or 0.15
+    local max_cmd_age = config.MAX_COMMAND_AGE_SEC
 
     -- Check if any channel (1..6) has a pending command
     for ch = config.MIN_LIGHT_CHANNEL, config.MAX_LIGHT_CHANNEL do
       local pending = self.pending_commands[ch]
       if pending then
+        -- Discard stale queued commands (e.g. queued just before a prolonged outage)
+        if max_cmd_age and pending.queued_time and (now - pending.queued_time) > max_cmd_age then
+          log_fn("warn", string.format("Queued command for Light %d expired (age: %.1fs > %.1fs). Reverting UI.",
+            ch, (now - pending.queued_time), max_cmd_age))
+          self.pending_commands[ch] = nil
+          self.commands_failed = self.commands_failed + 1
+          if on_command_failed then
+            on_command_failed(ch, self.known_states[ch] or 0)
+          end
         -- Check retry interval: don't re-transmit if previous send was within retry_interval
-        if pending.sent_time and (now - pending.sent_time) < retry_interval then
+        elseif pending.sent_time and (now - pending.sent_time) < retry_interval then
           log_fn("debug", string.format("Waiting for ACK for Light %d (%.3fs elapsed, interval %.3fs).",
             ch, (now - pending.sent_time), retry_interval))
         else

@@ -26,6 +26,7 @@ function TcpClient.new(options)
   self.is_running = false
   self.is_connected = false
   self.reconnect_delay = options.reconnect_delay or config.RECONNECT_INTERVAL_SEC
+  self.inactivity_timeout = options.inactivity_timeout or config.READ_INACTIVITY_TIMEOUT_SEC or 15
   self.consecutive_errors = 0
 
   return self
@@ -72,9 +73,9 @@ function TcpClient:start()
       if self.is_running then
         self.log("warn", string.format("Disconnected from EW11 (%s:%d). Reconnecting in %d seconds...",
           self.ip, self.port, self.reconnect_delay))
-        self:_cleanup()
+        pcall(function() self:_cleanup() end)
         local socket = cosock.socket or require("socket")
-        socket.sleep(self.reconnect_delay)
+        pcall(function() socket.sleep(self.reconnect_delay) end)
       end
     end
     self:_cleanup()
@@ -101,8 +102,9 @@ function TcpClient:_connect(cosock)
     return false
   end
 
-  -- Enable TCP_NODELAY to disable Nagle's algorithm for low-latency frame transmission
+  -- Enable TCP_NODELAY and TCP keepalive to reduce latency and detect stale peers
   pcall(function() sock:setoption("tcp-nodelay", true) end)
+  pcall(function() sock:setoption("keepalive", true) end)
 
   -- Initial timeout configuration
   sock:settimeout(config.SOCKET_RECEIVE_TIMEOUT or 0.2)
@@ -111,7 +113,7 @@ function TcpClient:_connect(cosock)
   self.log("info", string.format("Successfully connected to EW11 (%s:%d)", self.ip, self.port))
 
   if self.on_connect then
-    self.on_connect()
+    pcall(self.on_connect)
   end
   return true
 end
@@ -125,9 +127,11 @@ end
 function TcpClient:_receive_loop(cosock)
   local gettime = (cosock.socket and cosock.socket.gettime) or os.time
   local receive_timeout = config.SOCKET_RECEIVE_TIMEOUT or 0.2
+  local inactivity_timeout = self.inactivity_timeout or config.READ_INACTIVITY_TIMEOUT_SEC or 15
   local max_errors = config.MAX_CONSECUTIVE_ERRORS or 10
+  local last_rx_time = gettime()
 
-  while self.is_running and self.is_connected do
+  while self.is_running and self.is_connected and self.sock do
     -- Reset receive timeout at the start of each iteration
     self.sock:settimeout(receive_timeout)
 
@@ -136,11 +140,12 @@ function TcpClient:_receive_loop(cosock)
 
     if b1 and #b1 > 0 then
       local chunk_time = gettime()
+      last_rx_time = chunk_time
       local parts = { b1 }
 
       -- Check and drain any remaining bytes already buffered
       if cosock.socket and cosock.socket.select then
-        while true do
+        while self.sock do
           local readable, _, s_err = cosock.socket.select({ self.sock }, nil, 0)
           if not (readable and #readable > 0) then
             break
@@ -151,19 +156,25 @@ function TcpClient:_receive_loop(cosock)
           if more and #more > 0 then
             table.insert(parts, more)
           else
+            if r_err and r_err ~= "timeout" then
+              err = r_err
+            end
             break
           end
         end
       else
         -- Fallback non-blocking drain for environments without select
         self.sock:settimeout(0)
-        while true do
+        while self.sock do
           local rest, r_err, r_partial = self.sock:receive(64)
           local more = rest or r_partial
           if more and #more > 0 then
             table.insert(parts, more)
           end
           if r_err then
+            if r_err ~= "timeout" then
+              err = r_err
+            end
             break
           end
         end
@@ -194,7 +205,16 @@ function TcpClient:_receive_loop(cosock)
 
     if err then
       if err == "timeout" then
-        -- Normal timeout when bus is quiet within 0.2s: continue loop to check is_running
+        -- Watchdog for half-open/stale TCP connections: Commax bus continuously emits ~100B/s.
+        -- Prolonged silence indicates EW11 rebooted or Wi-Fi dropped without TCP FIN/RST.
+        local idle_sec = gettime() - last_rx_time
+        if idle_sec >= inactivity_timeout then
+          self.log("warn", string.format(
+            "No RS485 data received from EW11 for %.1fs (threshold: %.1fs). Half-open socket suspected; reconnecting...",
+            idle_sec, inactivity_timeout))
+          self.is_connected = false
+          break
+        end
       elseif err == "closed" or err == "Socket is closed" then
         self.log("warn", "EW11 closed the TCP connection.")
         self.is_connected = false
@@ -235,7 +255,7 @@ function TcpClient:_cleanup()
   if self.is_connected then
     self.is_connected = false
     if self.on_disconnect then
-      self.on_disconnect()
+      pcall(self.on_disconnect)
     end
   end
 
